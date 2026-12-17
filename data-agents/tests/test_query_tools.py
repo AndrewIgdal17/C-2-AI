@@ -21,7 +21,9 @@ from app.tools import (
     distribution,
     building_stock_summary,
     compare_metrics,
+    fuel_cost,
     list_available_data,
+    COST_USD_PER_MBTU,
     METRIC_COLUMNS,
     BUILDING_COLUMNS,
 )
@@ -82,6 +84,13 @@ class TestBuildWhere:
         assert "b.heating_fuel = ?" in clause
         assert "b.climate_zone = ?" in clause
         assert len(params) == 2
+
+    def test_list_filter_uses_in_clause(self):
+        clause, params = _build_where({
+            "hvac_type": ["Electricity ASHP", "Natural Gas Fuel Furnace"],
+        })
+        assert "b.hvac_type IN (?, ?)" in clause
+        assert params == ["Electricity ASHP", "Natural Gas Fuel Furnace"]
 
     def test_null_filter_value(self):
         clause, params = _build_where({"insulation_ceiling": None})
@@ -313,3 +322,29 @@ class TestDistributionResearch:
         monkeypatch.setattr("app.tools.SQLITE_DB_PATH", research_db)
         result = json.loads(await distribution("energy_use_total"))
         assert all(v >= 0 for v in result["values"])
+
+
+@pytest.mark.asyncio
+class TestFuelCost:
+    async def test_all_electric_group_is_rate_times_mbtu(self, test_db, monkeypatch):
+        monkeypatch.setattr("app.tools.SQLITE_DB_PATH", test_db)
+        result = json.loads(await fuel_cost(group_by="heating_fuel"))
+        groups = {row["group"]: row for row in result["data"]}
+        assert groups["Electricity"]["count"] == 2
+        rate = COST_USD_PER_MBTU["electricity"]
+        expected = (85.2 * rate + 68.9 * rate) / 2
+        assert groups["Electricity"]["mean"] == pytest.approx(expected, abs=0.02)
+        assert result["unit"] == "USD/year"
+        assert "not a utility tariff" in result["note"]
+
+    async def test_overall_includes_fuel_breakdown(self, test_db, monkeypatch):
+        monkeypatch.setattr("app.tools.SQLITE_DB_PATH", test_db)
+        result = json.loads(await fuel_cost())
+        assert result["count"] == 5
+        assert result["by_fuel"]["electricity"]["mean_usd"] > 0
+        assert result["min"] <= result["median"] <= result["max"]
+
+    async def test_unknown_group_returns_error(self, test_db, monkeypatch):
+        monkeypatch.setattr("app.tools.SQLITE_DB_PATH", test_db)
+        result = json.loads(await fuel_cost(group_by="not_a_column"))
+        assert "error" in result

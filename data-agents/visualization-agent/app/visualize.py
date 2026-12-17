@@ -11,7 +11,7 @@ COLORS = ['#5b8def', '#FF5722', '#4CAF50', '#FFC107', '#9C27B0', '#00BCD4', '#E9
 
 SYSTEM_PROMPT = """You are a data visualization expert for residential building energy data from NREL's ResStock model.
 
-DATABASE: 14,217 residential buildings in North Carolina, baseline (no upgrades). All energy values are annual MBtu.
+DATABASE: 14,217 residential buildings in North Carolina, baseline (no upgrades). Energy values are annual MBtu. Building counts are homes, not MBtu. Costs are USD/year.
 
 ENERGY METRICS AVAILABLE:
 - energy_use_total, energy_use_net
@@ -21,13 +21,15 @@ ENERGY METRICS AVAILABLE:
 - end_use_electricity_lighting, end_use_electricity_cooling_fans, end_use_electricity_heating_fans
 
 A value of 0.0 means the building does not use that fuel. Do not exclude zeros.
-This is baseline data only — no upgrades applied. Do not create charts about retrofits, upgrades, savings, or counterfactual scenarios.
+This is baseline equipment already in the stock. Do not chart invented retrofit savings.
+For a heat pump vs gas question, chart energy_use_total, end_use_electricity_heating, and end_use_natural_gas_heating for hvac_type Electricity ASHP, Natural Gas Fuel Furnace, and Electricity Electric Furnace. y_label must say MBtu. If the question also asks about bills, add a bar of estimated annual fuel cost for those same three systems with y_label "Estimated annual cost (USD/year)". Heat pumps use less site energy; the bill chart may still show gas a bit cheaper. Do not hide that. Use grouped bars of the means only. Do not request a raw per-building distribution for these comparisons.
 
 BUILDING CHARACTERISTICS AVAILABLE:
 - state, county, climate_zone (North-Central or South-Central)
 - vintage, building_type, floor_area, stories, bedrooms, occupants
 - heating_fuel (Electricity, Natural Gas, Propane, Fuel Oil, None)
-- water_heater_fuel, hvac_type, hvac_has_ducts
+- water_heater_fuel, hvac_has_ducts
+- hvac_type: heat pump is "Electricity ASHP", gas furnace is "Natural Gas Fuel Furnace", electric resistance furnace is "Electricity Electric Furnace"
 - area_median_income (0-30% through 120-150%)
 - insulation_wall, insulation_ceiling
 
@@ -57,6 +59,11 @@ QUERY TIPS:
   Building characteristics are categorical text, not numeric metrics.
 - For doughnut: request counts by category (e.g. "building count by heating fuel")
 - For line charts: request data with a sequential grouping (e.g. "energy by vintage decade")
+- For a building-stock or count chart, y_key must be "count" and y_label must be "Buildings". Never label a count MBtu.
+- For cost, bill, or dollar questions: ask for "estimated annual fuel cost" grouped by the
+  relevant characteristic (hvac_type for heat pumps vs gas, otherwise heating_fuel or area_median_income).
+  Results are USD/year with mean and median. Use chart_type bar, y_key "median",
+  y_label "Estimated annual cost (USD/year)". These are demo rates, not a utility tariff, and not upgrade savings.
 
 The query result will include a "_tool" field indicating what type of data was returned.
 Common result structures:
@@ -65,6 +72,8 @@ Common result structures:
 - Stock summary: {"data": [{"value": "...", "count": ..., "percentage": ...}]}
 - Metric stats: {"mean": ..., "median": ..., "p25": ..., "p75": ..., ...}
 - Comparison: {"data": [{"group": "...", "metric1": ..., "metric2": ...}]}
+- Fuel cost: {"unit": "USD/year", "data": [{"group": "...", "mean": ..., "median": ...}]}
+  or an ungrouped distribution with mean/median/percentiles in USD/year.
 
 Return ONLY JSON, no markdown fences."""
 
@@ -136,19 +145,39 @@ async def create_visualizations(task: str, context: str = "", log_callback=None)
 
                 if chart_data:
                     await log(f"  Chart '{title}' ready")
+                    unit = _chart_unit(data, tool_used, spec)
+                    y_label = spec.get("y_label", "") or ""
+                    if unit == "buildings":
+                        y_label = "Buildings"
+                    elif unit == "USD/year" and "usd" not in y_label.lower() and "$" not in y_label:
+                        y_label = "Estimated annual cost (USD/year)"
+                    elif unit == "MBtu" and not y_label:
+                        y_label = "Annual site energy (MBtu)"
                     charts.append({
                         "title": title,
                         "description": spec.get("description", ""),
                         "chart_type": chart_type,
                         "chart_data": chart_data,
                         "x_label": spec.get("x_label", ""),
-                        "y_label": spec.get("y_label", ""),
+                        "y_label": y_label,
+                        "unit": unit,
                     })
                 else:
                     await log(f"  Could not build chart data for '{title}'")
 
         span.set_attribute("charts.count", len(charts))
         return charts
+
+
+def _chart_unit(data: dict, tool_name: str, spec: dict) -> str:
+    """Counts and bills must not inherit the energy unit."""
+    y_key = str(spec.get("y_key") or "").lower()
+    if tool_name == "building_stock_summary" or y_key == "count":
+        return "buildings"
+    unit = str(data.get("unit") or "")
+    if tool_name == "fuel_cost" or "usd" in unit.lower():
+        return unit or "USD/year"
+    return "MBtu"
 
 
 def _build_chartjs_from_tool(data: dict, tool_name: str, chart_type: str, spec: dict) -> dict | None:
@@ -173,6 +202,11 @@ def _build_chartjs_from_tool(data: dict, tool_name: str, chart_type: str, spec: 
 
     if tool_name == "distribution":
         return _build_distribution_bar(data)
+
+    if tool_name == "fuel_cost":
+        if isinstance(data.get("data"), list):
+            return _build_grouped_bar(data, spec)
+        return _build_describe_chart(data)
 
     if "data" in data and isinstance(data["data"], list) and data["data"]:
         return _build_generic_bar(data, spec)
@@ -213,10 +247,16 @@ def _build_grouped_bar(data: dict, spec: dict) -> dict | None:
     y_key = spec.get("y_key", "mean")
     labels = [str(r.get(x_key, r.get("group", ""))) for r in rows]
     values = [round(float(r.get(y_key, r.get("mean", 0)) or 0), 2) for r in rows]
+    if str(y_key).lower() == "count":
+        series_label = "Buildings"
+    elif str(data.get("unit") or "").upper().startswith("USD"):
+        series_label = "Estimated annual cost"
+    else:
+        series_label = data.get("metric", "").replace("_", " ").title()
     return {
         "labels": labels,
         "datasets": [{
-            "label": data.get("metric", "").replace("_", " ").title(),
+            "label": series_label,
             "data": values,
             "backgroundColor": COLORS[:len(values)],
             "borderColor": COLORS[:len(values)],
@@ -235,7 +275,7 @@ def _build_summary_chart(data: dict, chart_type: str) -> dict | None:
     return {
         "labels": labels,
         "datasets": [{
-            "label": data.get("column", "").replace("_", " ").title(),
+            "label": "Buildings",
             "data": values,
             "backgroundColor": bg,
             "borderColor": COLORS[:len(values)] if chart_type == "doughnut" else COLORS[0],

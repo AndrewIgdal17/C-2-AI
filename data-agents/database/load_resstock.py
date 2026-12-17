@@ -118,12 +118,28 @@ def main():
         if "buildings" in tables and "results" in tables:
             b_count = conn.execute("SELECT COUNT(*) FROM buildings").fetchone()[0]
             r_count = conn.execute("SELECT COUNT(*) FROM results").fetchone()[0]
-            conn.close()
             if b_count > 14000 and r_count > 14000:
-                logger.info(
-                    "Database exists with %d buildings, %d results. Skipping.",
-                    b_count, r_count,
-                )
+                orphan = conn.execute(
+                    "SELECT COUNT(*) FROM buildings b "
+                    "LEFT JOIN results r ON b.building_id = r.building_id "
+                    "WHERE r.building_id IS NULL"
+                ).fetchone()[0]
+                if orphan:
+                    conn.execute(
+                        "DELETE FROM buildings WHERE building_id NOT IN "
+                        "(SELECT building_id FROM results)"
+                    )
+                    conn.commit()
+                    logger.info(
+                        "Removed %d buildings with no results row (failed simulations).",
+                        orphan,
+                    )
+                else:
+                    logger.info(
+                        "Database exists with %d buildings, %d results. Skipping.",
+                        b_count, r_count,
+                    )
+                conn.close()
                 return
         conn.close()
 
@@ -153,6 +169,14 @@ def main():
 
     results.to_sql("results", conn, if_exists="replace", index=False)
     logger.info("  Written %d rows to results table", len(results))
+
+    removed = conn.execute(
+        "DELETE FROM buildings WHERE building_id NOT IN "
+        "(SELECT building_id FROM results)"
+    ).rowcount
+    if removed:
+        logger.info("  Dropped %d buildings with no results row (failed simulations)", removed)
+    conn.commit()
 
     conn.executescript(SCHEMA)
     conn.close()

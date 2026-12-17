@@ -25,8 +25,10 @@ A value of 0.0 means the building does not use that fuel for that end use. Do no
 BUILDING CHARACTERISTICS AVAILABLE:
 - state (always NC), county, climate_zone (North-Central or South-Central)
 - vintage, building_type, floor_area, stories, bedrooms, occupants
-- heating_fuel (Electricity, Natural Gas, Propane, Fuel Oil, None) — most important stratifier
+- heating_fuel (Electricity, Natural Gas, Propane, Fuel Oil, None)
 - water_heater_fuel, hvac_type, hvac_has_ducts
+  Heat pump = "Electricity ASHP". Gas furnace = "Natural Gas Fuel Furnace".
+  Electric resistance furnace = "Electricity Electric Furnace".
 - area_median_income (0-30%, 30-60%, 60-80%, 80-100%, 100-120%, 120-150%)
 - insulation_wall, insulation_ceiling
 
@@ -34,7 +36,7 @@ Your workflow:
 1. Determine which summary statistics are relevant
 2. Formulate data queries as natural language descriptions
 3. You'll receive query results as JSON
-4. Interpret the statistics — always include proper units (MBtu)
+4. Interpret the statistics with the unit the result actually has (MBtu, USD/year, or a count of homes)
 5. Return a structured analysis
 
 When formulating queries, describe what you need in plain English. Be specific about:
@@ -49,10 +51,19 @@ IMPORTANT: Building characteristics (occupants, bedrooms, vintage, heating_fuel,
 - Do NOT request these as energy metric distributions
 
 ANALYTICAL GUIDELINES:
-- Always stratify by heating_fuel when analyzing energy use — gas and electric homes differ fundamentally
+- Stratify energy questions by heating_fuel unless the question is about heat pumps, furnaces, or electricity versus gas as a heating option. Then stratify by hvac_type.
 - Report distributions (median, percentiles, share with zero), not just means
-- All units are annual MBtu
-- This is baseline data only — no upgrades applied. Do not answer questions about retrofits, upgrades, savings, or counterfactual scenarios.
+- Energy metrics are annual MBtu. Stock summaries and "count" fields are homes, not MBtu. Costs are USD/year.
+- This is baseline equipment already in the stock. Do not invent retrofit savings or counterfactual bills.
+- For a heat pump vs gas vs electric furnace question, emit these QUERY lines:
+  QUERY: compare energy_use_total, end_use_electricity_heating, and end_use_natural_gas_heating grouped by hvac_type for Electricity ASHP, Natural Gas Fuel Furnace, and Electricity Electric Furnace
+  QUERY: estimated annual fuel cost grouped by hvac_type for Electricity ASHP, Natural Gas Fuel Furnace, and Electricity Electric Furnace
+  In this baseline, heat pumps use less site energy than gas furnaces and much less heating electricity than electric furnaces. Estimated bills can still be lower for gas, because electricity costs more per site MBtu. Say both when the returned numbers support it. Do not claim every electric home is cheaper than gas.
+- Other cost questions ARE in scope. There is no cost column. Emit:
+  QUERY: estimated annual fuel cost grouped by heating_fuel
+  QUERY: estimated annual fuel cost grouped by area_median_income
+  Do not request per-building rows. The tool returns count, mean, and median USD/year.
+  Name the demo rates: electricity $0.12/kWh, natural gas $1.10/therm, propane $2.50/gal, fuel oil $3.50/gal. They are not a utility tariff.
 
 Return your analysis as JSON with this structure:
 {
@@ -130,7 +141,15 @@ async def analyze(task: str, context: str = "", log_callback=None):
                 await log(f"  -> Got response ({len(result)} chars)")
             query_results.append({"query": q, "result": result})
 
-        query_results = [qr for qr in query_results if '"error"' not in qr["result"][:50]]
+        query_results = [qr for qr in query_results if '"error"' not in qr["result"][:80]]
+
+        if not query_results:
+            await log("No usable query results, so no figures were computed")
+            return {
+                "summary": "The data query did not return usable results, so no figures were computed.",
+                "statistics": {},
+                "tables": [],
+            }
 
         results_text = "\n\n".join(
             f"Query: {qr['query']}\nResult: {qr['result'][:3000]}"
@@ -146,7 +165,9 @@ async def analyze(task: str, context: str = "", log_callback=None):
                 "content": (
                     f"Task: {task}\n\n"
                     f"Here are the query results:\n\n{results_text}\n\n"
-                    "Now compute the statistics and return the JSON analysis."
+                    "Now compute the statistics and return the JSON analysis. "
+                    "Use only numbers that appear in these results. Do not invent counts, means, or rates. "
+                    "A count of homes is not MBtu. A cost is USD/year, not MBtu."
                 ),
             },
         ]

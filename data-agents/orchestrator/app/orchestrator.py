@@ -39,9 +39,12 @@ BUILDING CHARACTERISTICS (buildings table):
 KEY NOTES:
 - All energy values are annual MBtu. A value of 0.0 means the building doesn't use that fuel.
 - This is baseline only — no upgrades applied.
-- Always recommend stratifying by heating_fuel when the question involves energy use.
 - For distribution questions, recommend the viz agent create boxplots or violins.
-- This is baseline data only — no upgrades applied. If asked about retrofits, upgrades, savings, or counterfactual scenarios, state that upgrade analysis is not available in this dataset.
+- This is baseline equipment already in the stock. If asked about retrofits, upgrades, savings, or counterfactual scenarios, state that an upgrade run is not in this dataset. Do not ask the agents to invent savings.
+- Heat pump = hvac_type "Electricity ASHP". Gas furnace = "Natural Gas Fuel Furnace". Electric resistance furnace = "Electricity Electric Furnace".
+- If the question compares electricity and gas, heat pumps, furnaces, or the case for electrification, set both tasks to compare the means of energy_use_total, end_use_electricity_heating, and end_use_natural_gas_heating grouped by hvac_type, limited to those three hvac_type values. When money is part of the question, both tasks must also ask for estimated annual fuel cost grouped by those same three hvac types. viz_task must request grouped bar charts of the means only. Do not request a boxplot, violin, or raw per-building distribution for this comparison.
+- A cost question that does not compare heating equipment should use "estimated annual fuel cost grouped by heating_fuel" (or area_median_income if the question is about income). Do not treat cost as upgrade savings.
+- Otherwise stratify energy questions by heating_fuel.
 
 For each sub-task, provide a clear instruction referencing specific metric and characteristic names.
 
@@ -67,10 +70,16 @@ Visualizations created:
 {viz_descriptions}
 
 CRITICAL RULES:
-- All energy values are in MBtu (million BTU, annual totals). Always state "MBtu" when reporting energy values.
-- For context: 1 MBtu ≈ 293 kWh ≈ 10 therms. You may convert to kWh or therms if it makes the answer more intuitive.
+- Each chart value is tagged with a unit. Use that unit exactly. buildings is a count of homes. USD/year is an estimated annual bill. MBtu is site energy. Never call a buildings value MBtu, and never call a dollar value MBtu.
+- Energy figures that are not tagged otherwise are annual MBtu. 1 MBtu ≈ 293 kWh ≈ 10 therms. You may convert to kWh or therms when it helps.
 - A value of 0.0 means the building does not use that fuel — it is real data, not missing.
-- This is baseline data (no upgrades applied) for 14,217 NC residential buildings.
+- This is baseline data (no upgrades applied) for about 14,200 North Carolina homes.
+- If the statistics or the chart values include estimated cost, quote those dollar figures. Call them estimates and name the demo rates: electricity $0.12/kWh, natural gas $1.10/therm, propane $2.50/gal, fuel oil $3.50/gal. These are not a utility tariff.
+- When the question is about heating, fuels, cost, or electrification, use only the supplied numbers and this framing: a heat pump (Electricity ASHP) is the efficient electric option already in the stock. It uses less site energy than a gas furnace and much less heating electricity than an electric furnace. Estimated bills can still be lower for gas, because a site MBtu of electricity costs more than a site MBtu of gas. Say both when the numbers are present. Do not claim electricity is cheaper unless the supplied bill numbers say so. Do not invent upgrade or retrofit savings. One sentence may note that pricing a heat-pump retrofit would need an upgrade run, which this file does not contain.
+- For a building-stock or occupants question, answer that question. Do not turn it into a heating sales pitch.
+- Do not mention error bars, confidence intervals, or chart decorations that are not in the chart values.
+- Do not average group means together and call the result the stock-wide average. Quote each group's own figure.
+- Write plain sentences. Do not use markdown, asterisks, or bullet characters.
 - Your output must be plain English prose only. Do not echo or repeat the raw data you were given as input.
 
 Write a clear, well-structured report that:
@@ -273,6 +282,9 @@ async def process_question(question: str):
             charts = viz_result["charts"]
             descs = [c.get("description", c.get("title", "")) for c in charts]
             viz_descriptions = "\n".join(f"- {d}" for d in descs)
+            numbers = _chart_number_lines(charts)
+            if numbers:
+                viz_descriptions += "\nChart values:\n" + numbers
             yield _sse_event("charts", {
                 "charts": [
                     {
@@ -282,6 +294,7 @@ async def process_question(question: str):
                         "chart_data": c.get("chart_data"),
                         "x_label": c.get("x_label", ""),
                         "y_label": c.get("y_label", ""),
+                        "unit": c.get("unit", ""),
                         "image_base64": c.get("image_base64", ""),
                     }
                     for c in charts
@@ -306,6 +319,52 @@ async def process_question(question: str):
         elapsed = round(time.time() - t_start, 1)
         yield _sse("log", "orchestrator", f"Done ({elapsed}s total)")
         yield _sse_event("done", {})
+
+
+def _chart_unit(chart: dict, series_label: str) -> str:
+    """Unit for a chart series. Counts must not fall through to MBtu."""
+    explicit = str(chart.get("unit") or "").strip()
+    if explicit:
+        return explicit
+    blob = " ".join([
+        str(chart.get("y_label") or ""),
+        series_label or "",
+    ]).lower()
+    if "usd" in blob or "dollar" in blob or "$" in blob:
+        return "USD/year"
+    if "mbtu" in blob or "energy" in blob:
+        return "MBtu"
+    if "count" in blob or "building" in blob or "home" in blob:
+        return "buildings"
+    return "MBtu"
+
+
+def _chart_number_lines(charts: list) -> str:
+    """Compact label=value lines, each tagged with its unit."""
+    lines = []
+    for chart in charts[:6]:
+        chart_data = chart.get("chart_data") or {}
+        labels = chart_data.get("labels") or []
+        datasets = chart_data.get("datasets") or []
+        if not labels or not datasets:
+            continue
+        title = chart.get("title", "Chart")
+        for series in datasets[:4]:
+            values = series.get("data") or []
+            if values and isinstance(values[0], list):
+                lines.append(f"- {title}: distribution")
+                break
+            unit = _chart_unit(chart, series.get("label", ""))
+            pairs = [
+                f"{label}={value} {unit}"
+                for label, value in list(zip(labels, values))[:8]
+            ]
+            if pairs:
+                lines.append(
+                    f"- {title} ({series.get('label', '')}) [unit={unit}]: "
+                    + ", ".join(pairs)
+                )
+    return "\n".join(lines)
 
 
 def _sse(event_type: str, agent: str, message: str) -> str:

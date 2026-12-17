@@ -70,14 +70,16 @@ Relationship: `energy_use_total` approximately equals the sum of all `fuel_*_tot
 
 ## Query tools
 
-Six tools are available for querying this data:
+The query router can call:
 
 1. **describe_metric** — Distribution statistics (count, mean, std, min, p25, median, p75, max) for one metric, optionally filtered by building characteristics.
 2. **metric_by_group** — A metric aggregated (count, mean, median) by one or more building characteristics.
 3. **distribution** — Raw per-building values for a metric, optionally grouped by a characteristic. Use for boxplots, violins, histograms.
 4. **compare_metrics** — Multiple metrics side by side for the same buildings, optionally grouped.
 5. **building_stock_summary** — Value counts and percentages for a building characteristic.
-6. **list_available_data** — Lists all available metric and characteristic column names.
+6. **describe_building_column** — Numeric summary for occupants, bedrooms, or stories.
+7. **list_available_data** — Lists all available metric and characteristic column names.
+8. **fuel_cost** — Estimated annual bill in USD from the four fuel totals, overall or grouped. Demo rates, not a utility tariff: electricity $0.12/kWh, natural gas $1.10/therm, propane $2.50/gal, fuel oil $3.50/gal.
 
 ## Key analytical notes
 

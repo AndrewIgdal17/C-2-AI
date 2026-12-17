@@ -29,9 +29,11 @@ services:
       - path: ../../.env
         required: false
     environment:
-      - LLM_API_BASE=${LLM_API_BASE:-https://litemaas.rhoai.rh-aiservices-bu.com/v1}
+      - LLM_API_BASE=${LLM_API_BASE:-https://maas-rhdp.apps.maas.redhatworkshops.io/v1}
       - LLM_API_KEY=${LLM_API_KEY}
-      - LLM_MODEL=${LLM_MODEL:-Qwen3.6-35B-A3B}
+      - LLM_MODEL=${LLM_MODEL:-gpt-oss-120b}
+      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-8192}
+      - LLM_REASONING_EFFORT=${LLM_REASONING_EFFORT:-}
       - SQLITE_DB_PATH=/data/residential_energy.db
       - MCP_HOST=0.0.0.0
       - MCP_PORT=8003
@@ -65,9 +67,11 @@ services:
       - path: ../../.env
         required: false
     environment:
-      - LLM_API_BASE=${LLM_API_BASE:-https://litemaas.rhoai.rh-aiservices-bu.com/v1}
+      - LLM_API_BASE=${LLM_API_BASE:-https://maas-rhdp.apps.maas.redhatworkshops.io/v1}
       - LLM_API_KEY=${LLM_API_KEY}
-      - LLM_MODEL=${LLM_MODEL:-Qwen3.6-35B-A3B}
+      - LLM_MODEL=${LLM_MODEL:-gpt-oss-120b}
+      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-8192}
+      - LLM_REASONING_EFFORT=${LLM_REASONING_EFFORT:-}
       - QUERY_AGENT_MCP_URL=http://query-agent:8003/mcp
       - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-demo-token-2024}
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
@@ -97,9 +101,11 @@ services:
       - path: ../../.env
         required: false
     environment:
-      - LLM_API_BASE=${LLM_API_BASE:-https://litemaas.rhoai.rh-aiservices-bu.com/v1}
+      - LLM_API_BASE=${LLM_API_BASE:-https://maas-rhdp.apps.maas.redhatworkshops.io/v1}
       - LLM_API_KEY=${LLM_API_KEY}
-      - LLM_MODEL=${LLM_MODEL:-Qwen3.6-35B-A3B}
+      - LLM_MODEL=${LLM_MODEL:-gpt-oss-120b}
+      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-8192}
+      - LLM_REASONING_EFFORT=${LLM_REASONING_EFFORT:-}
       - QUERY_AGENT_MCP_URL=http://query-agent:8003/mcp
       - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-demo-token-2024}
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
@@ -129,9 +135,11 @@ services:
       - path: ../../.env
         required: false
     environment:
-      - LLM_API_BASE=${LLM_API_BASE:-https://litemaas.rhoai.rh-aiservices-bu.com/v1}
+      - LLM_API_BASE=${LLM_API_BASE:-https://maas-rhdp.apps.maas.redhatworkshops.io/v1}
       - LLM_API_KEY=${LLM_API_KEY}
-      - LLM_MODEL=${LLM_MODEL:-Qwen3.6-35B-A3B}
+      - LLM_MODEL=${LLM_MODEL:-gpt-oss-120b}
+      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-8192}
+      - LLM_REASONING_EFFORT=${LLM_REASONING_EFFORT:-}
       - STATS_AGENT_URL=http://statistics-agent:8001
       - VIZ_AGENT_URL=http://visualization-agent:8002
       - GRAFANA_URL=http://localhost:3001
