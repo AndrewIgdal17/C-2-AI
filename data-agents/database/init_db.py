@@ -1,9 +1,9 @@
 """
-Database initialization script.
+Legacy synthetic data generator. Not used by the database image.
 
-If a pre-built .sqlite file exists at SQLITE_DB_PATH, do nothing.
-Otherwise, generate realistic sample data for demo/testing purposes.
-If CSV files exist in /data/csv/, import them into SQLite.
+The Containerfile runs load_resstock.py, which loads NREL ResStock baseline
+data into `buildings` and `results`. This script builds an old `upgrade` table
+and is kept only as a historical sample generator.
 """
 
 import csv

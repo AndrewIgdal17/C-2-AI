@@ -17,15 +17,15 @@ Built for the conference talk: **"What Can LLMs Do with Messy Residential Electr
        │              │
        ▼              ▼
 ┌──────────────┐ ┌──────────────┐
-│  Statistics  │ │ Visualization│  ← Sub-agents (Knative, scale-to-zero)
-│  Sub-Agent   │ │  Sub-Agent   │     Each decides WHAT to compute/plot,
-│  (FastAPI)   │ │  (FastAPI)   │     then delegates data access to the
-└──────┬───────┘ └──────┬───────┘     Query Agent below.
+│  Statistics  │ │ Visualization│  ← Each decides what to compute or plot,
+│  Sub-Agent   │ │  Sub-Agent   │     then asks the Query Agent for data.
+│  (FastAPI)   │ │  (FastAPI)   │
+└──────┬───────┘ └──────┬───────┘
        │              │
        ▼              ▼
     ┌─────────────────────┐
-    │   Query Sub-Agent   │  ← MCP Server (Knative, scale-to-zero).
-    │   (FastMCP)         │     Translates to SQL, executes, returns JSON.
+    │   Query Sub-Agent   │  ← MCP Server.
+    │   (FastMCP)         │     Routes NL requests to validated query tools.
     └─────────┬───────────┘
               │
               ▼
@@ -83,25 +83,31 @@ docker compose up --build
 ### Prerequisites
 
 - `oc` CLI authenticated to an OpenShift cluster
-- Knative Serving installed on the cluster
 - Access to push images to the internal registry
+- Namespace `user-cclyburn` (the manifests are Deployments in that namespace)
 
 ### Steps
 
 ```bash
-# 1. Create the project
-oc new-project data-agents-demo
+# Manifests target namespace user-cclyburn. Replace that name in the YAML
+# before applying them to a different project.
+oc project user-cclyburn
 
-# 2. Build and push images
+# Build and push images. Run from data-agents/.
+# Agent images use the component directory as context. The database image
+# must use the repo root so it can copy data/buildstock.csv and the parquet.
 REGISTRY=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')
 docker login -u $(oc whoami) -p $(oc whoami -t) $REGISTRY
 
-for component in orchestrator statistics-agent visualization-agent query-agent database frontend; do
-  docker build -t $REGISTRY/data-agents-demo/$component:latest -f $component/Containerfile $component/
-  docker push $REGISTRY/data-agents-demo/$component:latest
+for component in orchestrator statistics-agent visualization-agent query-agent frontend; do
+  docker build -t $REGISTRY/user-cclyburn/$component:latest -f $component/Containerfile $component/
+  docker push $REGISTRY/user-cclyburn/$component:latest
 done
+docker build -t $REGISTRY/user-cclyburn/database:latest -f database/Containerfile .
+docker push $REGISTRY/user-cclyburn/database:latest
 
-# 3. Update the LLM API key in the secret
+# 3. Create the secret from the placeholder manifest, then set the real key
+#    out of band. Do not commit the key.
 oc apply -f deploy/openshift/secrets.yaml
 oc set data secret/agent-secrets --from-literal=LLM_API_KEY=<your-api-key>
 
@@ -124,9 +130,11 @@ oc get route data-agents-ui -o jsonpath='{.spec.host}'
 
 | Variable                       | Required | Default                          | Description                              |
 |--------------------------------|----------|----------------------------------|------------------------------------------|
-| `LLM_API_KEY`                  | Yes      | -                                | API key for the vLLM/LiteLLM endpoint    |
-| `LLM_API_BASE`                | No       | `https://litellm-litemaas...`    | OpenAI-compatible LLM endpoint URL       |
-| `LLM_MODEL`                   | No       | `Qwen3.6-35B-A3B`               | Model name to use                        |
+| `LLM_API_KEY`                  | Yes      | -                                | API key for the OCE v2 endpoint. Local `.env` or OpenShift secret only. |
+| `LLM_API_BASE`                | No       | `https://maas-rhdp.apps.maas.redhatworkshops.io/v1` | OpenAI-compatible LLM endpoint URL |
+| `LLM_MODEL`                   | No       | `gpt-oss-120b`                  | Model name to use                        |
+| `LLM_MAX_TOKENS`              | No       | `8192`                           | Completion budget, including gpt-oss reasoning tokens |
+| `LLM_REASONING_EFFORT`        | No       | unset                            | Optional `low`, `medium`, or `high`      |
 | `MCP_AUTH_TOKEN`               | No       | `demo-token-2024`                | Shared bearer token for MCP auth         |
 | `OTEL_ENABLED`                 | No       | `true`                           | Enable/disable OpenTelemetry tracing     |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No       | `http://otel-collector:4317`     | OTel collector endpoint                  |
@@ -135,27 +143,32 @@ oc get route data-agents-ui -o jsonpath='{.spec.host}'
 
 ## Data
 
-The system ships with a sample data generator that creates realistic residential energy data
-for 500 buildings across 10 US states with 6 upgrade scenarios. To use your own data:
+The database image runs `database/load_resstock.py`. It loads NREL ResStock baseline
+output into SQLite: 14,217 North Carolina homes, no upgrades applied. Source files are
+`data/buildstock.csv` and `data/results_up00.parquet`. See `data/DATA_DICTIONARY.md`.
 
-1. Place a `.sqlite` file at `data/residential_energy.db`, or
-2. Place CSV files in `data/csv/` (filenames must match table names: `buildings.csv`,
-   `energy_consumption.csv`, `hourly_loads.csv`)
+Two tables, joined on `building_id`:
 
-The database schema includes three tables:
-- **buildings**: Building characteristics (state, county, climate zone, type, vintage, sqft, fuel types)
-- **energy_consumption**: Monthly energy use by upgrade scenario (electricity, gas, costs)
-- **hourly_loads**: Hourly electricity demand and heating/cooling loads
+- **buildings** — one row per home. Characteristics include county, climate zone
+  (North-Central or South-Central), vintage, building type, floor area, occupants,
+  heating fuel, water heater fuel, HVAC type, and area median income.
+- **results** — one row per home. Fifteen annual energy metrics, all in MBtu
+  (site energy, fuel totals, and end uses such as heating, cooling, hot water, and lighting).
+  A value of 0.0 means the home does not use that fuel. It is not missing data.
+
+There is no cost column and no upgrade scenario. `database/init_db.py` is an old
+synthetic generator and is not what the container runs.
 
 ## Example Queries
 
-Try these in the chat interface:
+The UI groups prompts the same way as the talk: building stock, occupants, fuel use,
+end use, and economics. Start with:
 
-1. *"What happens to electricity demand in Texas if homes use solar water heating?"*
-2. *"How do air conditioning upgrades change annual cooling costs in North Carolina?"*
-3. *"What's the average natural gas consumption for hot water heating in Wake County?"*
-4. *"Compare electricity usage before and after heat pump adoption in the Southeast."*
-5. *"Show me the distribution of energy savings from envelope upgrades across climate zones."*
+1. *"What kind of buildings are these?"*
+2. *"Who lives in these homes?"*
+3. *"What fuels do these homes use?"*
+4. *"Where does the energy actually go?"*
+5. *"How much does this cost?"*
 
 ## Observability
 
@@ -181,7 +194,7 @@ data-agents/
 ├── otel-collector/         # OpenTelemetry Collector config
 ├── deploy/
 │   ├── local/              # docker-compose.yaml
-│   └── openshift/          # K8s/Knative manifests
+│   └── openshift/          # OpenShift Deployment manifests
 ├── data/                   # Database files (mount point)
 ├── .env.example            # Environment variable template
 └── README.md
@@ -191,8 +204,8 @@ data-agents/
 
 | Component              | Technology                                       |
 |------------------------|--------------------------------------------------|
-| Container platform     | OpenShift + Knative Serving (scale-to-zero)      |
-| LLM inference          | vLLM (remote, OpenAI-compatible API)             |
+| Container platform     | OpenShift Deployments                             |
+| LLM inference          | OCE v2, model `gpt-oss-120b` (OpenAI-compatible) |
 | Orchestrator           | Python / FastAPI                                 |
 | Sub-agents             | Python / FastAPI (stats, viz) + FastMCP (query)  |
 | Database               | SQLite (containerized, pre-loaded)               |

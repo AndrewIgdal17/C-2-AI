@@ -27,27 +27,20 @@ Key invariant: sub-agents never touch SQLite directly. All data access goes thro
 
 ## Data model
 
-Single table: `upgrade`. One row per building x end-use x month.
+ResStock baseline for North Carolina. Loaded by `database/load_resstock.py` from
+`data/buildstock.csv` and `data/results_up00.parquet`. Dictionary: `data/DATA_DICTIONARY.md`.
 
-| Column | Type | Notes |
+Two tables joined on `building_id` (14,217 homes). No upgrade scenario and no cost column.
+A metric value of 0.0 means that fuel or end use is unused.
+
+| Table | Grain | Notes |
 |---|---|---|
-| building_id | INTEGER | 500 buildings (IDs 1-500) |
-| energy_consumption | REAL | Post-upgrade; units depend on fuel |
-| fuel | TEXT | electricity (kWh), natural_gas (therms), propane (gal), fuel_oil (gal) |
-| use | TEXT | heating, cooling, hot_water, lighting, appliances, cooking |
-| time | TEXT | YYYY-MM (2024-01 through 2024-12) |
-| baseline | REAL | Pre-upgrade energy, same units |
-| delta | REAL | Change from baseline (negative = savings); energy_consumption = baseline + delta |
-| characteristics | TEXT | single-family_detached, single-family_attached, mobile_home, multi-family_2-4, multi-family_5+ |
-| vintage | TEXT | <1950 through 2010s |
-| occupants | INTEGER | 1-6 |
-| county | TEXT | County name |
-| state | TEXT | TX, NC, CA, FL, NY, GA, VA, PA, IL, OH |
+| buildings | one row per home | building_id plus state (always NC), county, vintage, vintage_acs, building_type, floor_area, stories, bedrooms, occupants, heating_fuel, water_heater_fuel, hvac_type, hvac_has_ducts, climate_zone (North-Central or South-Central), area_median_income, insulation_wall, insulation_ceiling |
+| results | one row per home | 15 annual energy metrics in MBtu: energy_use_total, energy_use_net, four fuel totals, and end uses for heating, cooling, hot water, lighting, and fans |
 
-No upgrade scenario column. Upgrades are identified by delta != 0 on the use column.
+`database/init_db.py` still knows the old monthly `upgrade` table. The container does not run it.
 
-No cost column. Costs computed via fuel-specific rates in the query agent system prompt:
-electricity $0.12/kWh, natural_gas $1.10/therm, propane $2.50/gal, fuel_oil $3.50/gal.
+LLM defaults (overridable with env): model `gpt-oss-120b`, base URL `https://maas-rhdp.apps.maas.redhatworkshops.io/v1`. The API key belongs in `.env` or the OpenShift secret `agent-secrets`, never in git.
 
 ## Local development
 
@@ -75,30 +68,32 @@ All agent intelligence lives in four system prompt strings — no config files, 
 | SYSTEM_PROMPT | statistics-agent/app/statistics.py | 10 | What statistics to compute and how to formulate data queries |
 | SYSTEM_PROMPT | visualization-agent/app/visualize.py | 12 | What charts to produce (Chart.js spec format) |
 
-The query agent also has a system prompt (query-agent/app/tools.py line 12) that controls NL-to-SQL translation, plus a data dictionary in query-agent/app/config.py (line 20).
+The query agent router prompt is `TOOL_ROUTER_PROMPT` in `query-agent/app/tools.py`. It picks one of the validated tools below. It does not emit free-form SQL. Column definitions live in that same file, and the human-readable dictionary is `data/DATA_DICTIONARY.md`.
 
 ## Query agent MCP tools
 
-The query agent exposes five tools via FastMCP (streamable-http):
+FastMCP (streamable-http) exposes two tools:
 
 | Tool | Purpose |
 |---|---|
-| query_data(description) | NL description -> LLM generates SQL -> execute -> JSON results |
-| execute_sql(sql) | Run raw SQL directly |
-| list_tables() | List all tables |
-| describe_table(table_name) | Column info + sample rows |
-| get_schema() | Full data dictionary text |
+| query_data(description) | NL description -> LLM selects a validated tool -> parameterized SQL -> JSON |
+| list_available_data() | Metric and characteristic names |
+
+`query_data` dispatches to: describe_metric, metric_by_group, distribution, compare_metrics, building_stock_summary, describe_building_column, fuel_cost, list_available_data.
+
+`fuel_cost` estimates an annual bill in USD from the four fuel totals. Demo rates, not a utility tariff: electricity $0.12/kWh, natural gas $1.10/therm, propane $2.50/gal, fuel oil $3.50/gal. There is still no cost column in SQLite.
 
 ## Frontend chart types
 
-Chart.js 4.x renders these types (defined in app.js mapChartType, line 502):
-bar, line, doughnut, horizontalBar, grouped_bar, stacked_bar.
+Chart.js 4.x plus `@sgratzl/chartjs-chart-boxplot`. `mapChartType` in `frontend/app.js` maps:
+bar, line, doughnut, horizontalBar, grouped_bar, stacked_bar, boxplot, violin.
 
-There is no histogram type. For distribution charts, request pre-binned data from the query agent.
+There is no histogram type. For distribution charts, request pre-binned data or a boxplot/violin from the query agent.
 
 ## Sharp edges
 
-- data-agents/README.md schema section is stale — documents three tables (buildings, energy_consumption, hourly_loads) but code uses a single upgrade table.
-- Default LLM_API_BASE points to Red Hat internal infrastructure. Outside Red Hat, set a different OpenAI-compatible endpoint.
-- No .gitignore in data-agents/ — .env files are not gitignored at the repo root.
-- No automated test suite.
+- OpenShift manifests hardcode namespace `user-cclyburn` and the internal image registry path for that project.
+- `LLM_API_KEY` must stay in `data-agents/.env` (gitignored) or secret `agent-secrets`. `deploy/openshift/secrets.yaml` is a placeholder.
+- gpt-oss spends completion budget on reasoning tokens. `LLM_MAX_TOKENS` defaults to 8192. Leave `LLM_REASONING_EFFORT` unset unless a live demo needs shorter answers.
+- Images running in the cluster do not pick up Python changes until they are rebuilt and rolled out. Env vars (`LLM_API_BASE`, `LLM_MODEL`, `LLM_API_KEY`) apply on pod restart.
+- `tests/` covers query tools, the MCP contract, and chart builders. It is not a full multi-agent integration suite.

@@ -67,7 +67,7 @@ BUILDING_DESCRIPTIONS = {
     "occupants": "Number of occupants",
     "heating_fuel": "Primary heating fuel (Electricity, Natural Gas, Propane, Fuel Oil, None)",
     "water_heater_fuel": "Water heater fuel",
-    "hvac_type": "HVAC system type and fuel",
+    "hvac_type": "HVAC system. Heat pump is 'Electricity ASHP', gas furnace is 'Natural Gas Fuel Furnace', electric resistance furnace is 'Electricity Electric Furnace'",
     "hvac_has_ducts": "Has ductwork (Yes/No)",
     "climate_zone": "EnergyStar climate zone (North-Central or South-Central)",
     "area_median_income": "AMI bracket (e.g. '60-80%')",
@@ -101,6 +101,13 @@ def _build_where(filters: dict | None) -> tuple[str, list]:
         _validate_building_col(key)
         if value is None:
             clauses.append(f"b.{key} IS NULL")
+        elif isinstance(value, list):
+            chosen = [item for item in value if item is not None]
+            if not chosen:
+                continue
+            placeholders = ", ".join("?" for _ in chosen)
+            clauses.append(f"b.{key} IN ({placeholders})")
+            params.extend(chosen)
         else:
             clauses.append(f"b.{key} = ?")
             params.append(value)
@@ -397,7 +404,7 @@ async def building_stock_summary(column: str, filters: dict = None) -> str:
             ]
 
             span.set_attribute("result.categories", len(data))
-            return json.dumps({"column": column, "total": total, "data": data})
+            return json.dumps({"column": column, "unit": "buildings", "total": total, "data": data})
         except Exception as exc:
             logger.error("building_stock_summary error: %s", exc)
             return json.dumps({"error": str(exc)})
@@ -449,6 +456,129 @@ async def describe_building_column(column: str, filters: dict = None) -> str:
             return json.dumps({"error": str(exc)})
 
 
+# Demo bill estimates. Not a utility tariff.
+# Electricity: 293.071 kWh per MBtu at $0.12/kWh.
+# Natural gas: 10 therms per MBtu at $1.10/therm.
+# Propane: 91,452 BTU/gal at $2.50/gal. Fuel oil: 138,690 BTU/gal at $3.50/gal.
+COST_USD_PER_MBTU = {
+    "electricity": round(293.071 * 0.12, 4),
+    "natural_gas": round(10 * 1.10, 4),
+    "propane": round((1_000_000 / 91_452) * 2.50, 4),
+    "fuel_oil": round((1_000_000 / 138_690) * 3.50, 4),
+}
+_COST_EXPR = (
+    "COALESCE(r.fuel_electricity_total, 0) * ? + "
+    "COALESCE(r.fuel_natural_gas_total, 0) * ? + "
+    "COALESCE(r.fuel_propane_total, 0) * ? + "
+    "COALESCE(r.fuel_fuel_oil_total, 0) * ?"
+)
+_COST_PARAMS = [
+    COST_USD_PER_MBTU["electricity"],
+    COST_USD_PER_MBTU["natural_gas"],
+    COST_USD_PER_MBTU["propane"],
+    COST_USD_PER_MBTU["fuel_oil"],
+]
+_COST_NOTE = (
+    "Estimated annual bill from site fuel use. Demo rates, not a utility tariff: "
+    "electricity $0.12/kWh, natural gas $1.10/therm, propane $2.50/gal, fuel oil $3.50/gal."
+)
+
+
+def _money(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return round(value, 2)
+
+
+async def fuel_cost(group_by: str = None, filters: dict = None) -> str:
+    """Estimate annual energy cost in USD from fuel totals.
+
+    Args:
+        group_by: Optional building characteristic (e.g. 'heating_fuel', 'area_median_income').
+        filters: Optional dict of building characteristic filters.
+    """
+    with tracer.start_as_current_span("fuel_cost") as span:
+        try:
+            if isinstance(group_by, list):
+                if len(group_by) != 1:
+                    raise ValueError("fuel_cost group_by accepts a single building column")
+                group_by = group_by[0]
+            if group_by == "":
+                group_by = None
+            if group_by:
+                _validate_building_col(group_by)
+            where_clause, params = _build_where(filters)
+            cost_params = list(_COST_PARAMS) + params
+            meta = {
+                "metric": "estimated_annual_cost_usd",
+                "unit": "USD/year",
+                "rates_usd_per_mbtu": COST_USD_PER_MBTU,
+                "note": _COST_NOTE,
+            }
+            if filters:
+                meta["filters"] = filters
+
+            async with aiosqlite.connect(SQLITE_DB_PATH) as db:
+                if group_by:
+                    sql = (
+                        f"SELECT b.{group_by}, {_COST_EXPR} FROM results r "
+                        f"JOIN buildings b ON r.building_id = b.building_id "
+                        f"WHERE 1=1{where_clause} ORDER BY b.{group_by}"
+                    )
+                    async with db.execute(sql, cost_params) as cursor:
+                        rows = await cursor.fetchall()
+                    from collections import defaultdict
+                    groups = defaultdict(list)
+                    for group_val, cost in rows:
+                        groups[str(group_val)].append(cost)
+                    data = []
+                    for group_val in sorted(groups):
+                        vals = groups[group_val]
+                        data.append({
+                            "group": group_val,
+                            "count": len(vals),
+                            "mean": _money(statistics.mean(vals)),
+                            "median": _money(statistics.median(vals)),
+                        })
+                    meta.update({"group_by": group_by, "data": data})
+                    span.set_attribute("result.groups", len(data))
+                    return json.dumps(meta)
+
+                sql = (
+                    f"SELECT {_COST_EXPR}, "
+                    f"r.fuel_electricity_total, r.fuel_natural_gas_total, "
+                    f"r.fuel_propane_total, r.fuel_fuel_oil_total "
+                    f"FROM results r JOIN buildings b ON r.building_id = b.building_id "
+                    f"WHERE 1=1{where_clause}"
+                )
+                async with db.execute(sql, cost_params) as cursor:
+                    rows = await cursor.fetchall()
+
+            costs = [row[0] for row in rows]
+            summary = _compute_percentiles(costs)
+            for key in ("mean", "std", "min", "p25", "median", "p75", "max"):
+                if summary.get(key) is not None:
+                    summary[key] = _money(summary[key])
+            by_fuel = {}
+            fuel_names = ("electricity", "natural_gas", "propane", "fuel_oil")
+            for idx, name in enumerate(fuel_names):
+                mbtu_vals = [row[idx + 1] or 0.0 for row in rows]
+                rate = COST_USD_PER_MBTU[name]
+                mean_mbtu = statistics.mean(mbtu_vals) if mbtu_vals else 0.0
+                by_fuel[name] = {
+                    "mean_mbtu": round(mean_mbtu, 4),
+                    "mean_usd": _money(mean_mbtu * rate),
+                    "usd_per_mbtu": rate,
+                }
+            meta.update(summary)
+            meta["by_fuel"] = by_fuel
+            span.set_attribute("result.count", summary["count"])
+            return json.dumps(meta)
+        except Exception as exc:
+            logger.error("fuel_cost error: %s", exc)
+            return json.dumps({"error": str(exc)})
+
+
 async def list_available_data() -> str:
     """List all available metrics and building characteristics that can be queried."""
     return json.dumps({
@@ -497,6 +627,13 @@ AVAILABLE TOOLS:
 7. list_available_data()
    Returns all available metric and characteristic names. No arguments.
 
+8. fuel_cost(group_by?, filters?)
+   Estimates annual energy cost in USD from the four fuel totals. There is no cost column.
+   Use for any question about cost, bills, dollars, or what households pay.
+   Rates are fixed demo rates, not a utility tariff:
+   electricity $0.12/kWh, natural gas $1.10/therm, propane $2.50/gal, fuel oil $3.50/gal.
+   Omit group_by for the overall cost distribution. Set group_by to compare groups.
+
 VALID METRIC NAMES (results table, all annual MBtu):
 {json.dumps(sorted(METRIC_COLUMNS), indent=2)}
 
@@ -511,7 +648,13 @@ BUILDING CHARACTERISTIC MEANINGS:
 
 KEY NOTES:
 - All energy values are annual MBtu. A value of 0.0 means the building doesn't use that fuel.
-- heating_fuel is the most important stratification dimension for energy analysis.
+- heating_fuel is the usual stratification for energy analysis.
+- For heat pumps versus gas or electric furnaces, group by hvac_type and filter to exactly:
+  Electricity ASHP, Natural Gas Fuel Furnace, Electricity Electric Furnace.
+  Compare energy_use_total, end_use_electricity_heating, and end_use_natural_gas_heating.
+  Use fuel_cost grouped by hvac_type with the same filter when the question is about bills.
+  Do not invent upgrade savings. This is baseline equipment.
+- A filter value may be one exact string or a list of exact strings.
 - climate_zone has 2 values: North-Central, South-Central.
 - NUMERIC columns (use describe_building_column): occupants, bedrooms, stories.
 - CATEGORICAL columns (use building_stock_summary): building_type, vintage, vintage_acs, floor_area, heating_fuel, water_heater_fuel, hvac_type, hvac_has_ducts, climate_zone, area_median_income, insulation_wall, insulation_ceiling, state, county.
@@ -535,6 +678,10 @@ Examples:
 {{"tool": "compare_metrics", "args": {{"metrics": ["end_use_electricity_heating", "end_use_natural_gas_heating"], "group_by": "vintage"}}}}
 {{"tool": "describe_metric", "args": {{"metric": "energy_use_total", "filters": {{"heating_fuel": "Natural Gas"}}}}}}
 {{"tool": "describe_building_column", "args": {{"column": "occupants"}}}}
+{{"tool": "fuel_cost", "args": {{"group_by": "heating_fuel"}}}}
+{{"tool": "fuel_cost", "args": {{"group_by": "area_median_income"}}}}
+{{"tool": "compare_metrics", "args": {{"metrics": ["energy_use_total", "end_use_electricity_heating", "end_use_natural_gas_heating"], "group_by": "hvac_type", "filters": {{"hvac_type": ["Electricity ASHP", "Natural Gas Fuel Furnace", "Electricity Electric Furnace"]}}}}}}
+{{"tool": "fuel_cost", "args": {{"group_by": "hvac_type", "filters": {{"hvac_type": ["Electricity ASHP", "Natural Gas Fuel Furnace", "Electricity Electric Furnace"]}}}}}}
 """
 
 _TOOL_DISPATCH = {
@@ -544,6 +691,7 @@ _TOOL_DISPATCH = {
     "compare_metrics": compare_metrics,
     "building_stock_summary": building_stock_summary,
     "describe_building_column": describe_building_column,
+    "fuel_cost": fuel_cost,
     "list_available_data": list_available_data,
 }
 

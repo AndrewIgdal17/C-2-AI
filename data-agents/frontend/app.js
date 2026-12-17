@@ -229,9 +229,16 @@ function addLogEntry(logContainer, agent, message) {
     }
 }
 
+function formatInline(escaped) {
+    return escaped
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+        .replace(/\n/g, '<br>');
+}
+
 function formatReport(text) {
     return text.split(/\n{2,}/).filter(p => p.trim())
-        .map(p => `<p>${escapeHtml(p.trim())}</p>`).join('');
+        .map(p => `<p>${formatInline(escapeHtml(p.trim()))}</p>`).join('');
 }
 
 function escapeHtml(str) {
@@ -405,6 +412,10 @@ function renderChartJS(canvas, chart) {
     }
 
     const isBoxType = chartType === 'boxplot' || chartType === 'violin';
+    const valueUnit = chart.unit
+        || ((chart.y_label && /usd|cost|\$/i.test(chart.y_label)) ? 'USD/year'
+            : (chart.y_label && /building/i.test(chart.y_label)) ? 'buildings'
+            : 'MBtu');
 
     const styledDatasets = (chartData.datasets || []).map((ds, i) => {
         const color = CHART_PALETTE[i % CHART_PALETTE.length];
@@ -474,20 +485,20 @@ function renderChartJS(canvas, chart) {
                             const raw = ctx.raw;
                             if (ctx.formattedValue && ctx.formattedValue.hoveredOutlierIndex >= 0) {
                                 const val = raw.outliers[ctx.formattedValue.hoveredOutlierIndex];
-                                return `outlier: ${Number(val).toLocaleString(undefined, {maximumFractionDigits: 1})} MBtu`;
+                                return `outlier: ${Number(val).toLocaleString(undefined, {maximumFractionDigits: 1})} ${valueUnit}`;
                             }
                             const med = raw.median ?? raw.med;
                             const q1 = raw.q1;
                             const q3 = raw.q3;
                             if (med != null && q1 != null && q3 != null) {
-                                return `median: ${Number(med).toLocaleString(undefined, {maximumFractionDigits: 1})} MBtu | IQR: ${Number(q1).toLocaleString(undefined, {maximumFractionDigits: 1})}–${Number(q3).toLocaleString(undefined, {maximumFractionDigits: 1})} MBtu`;
+                                return `median: ${Number(med).toLocaleString(undefined, {maximumFractionDigits: 1})} ${valueUnit} | IQR: ${Number(q1).toLocaleString(undefined, {maximumFractionDigits: 1})}–${Number(q3).toLocaleString(undefined, {maximumFractionDigits: 1})} ${valueUnit}`;
                             }
                             return '';
                         }
                     } : {
                         label: function(ctx) {
                             const val = ctx.parsed.y ?? ctx.parsed.x ?? ctx.raw;
-                            return `${ctx.dataset.label || ''}: ${Number(val).toLocaleString(undefined, {maximumFractionDigits: 2})}`;
+                            return `${ctx.dataset.label || ''}: ${Number(val).toLocaleString(undefined, {maximumFractionDigits: 2})} ${valueUnit}`;
                         }
                     },
                 },
